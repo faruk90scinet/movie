@@ -613,6 +613,7 @@ async function main() {
   state.tmdb = state.tmdb || {}; state.files = state.files || {}; state.added = state.added || {}; state.conv = state.conv || {};
   STATE_REF = state;
   const stateBefore = JSON.stringify(state);
+  lastSavedState = stateBefore;
 
   // New key: move every encrypted file over to it
   const store = new Store(keys.K, state);
@@ -775,7 +776,8 @@ async function main() {
     state.catHash = catHash;
     log('Movie list updated');
   } else log('Movie list unchanged');
-  if (keys.keysChanged || JSON.stringify(state) !== stateBefore || !fs.existsSync(STATE_FILE)) saveState(keys.K, state);
+  if (keys.keysChanged || keys.rotate || !fs.existsSync(STATE_FILE)) lastSavedState = null;   // force a write
+  saveState(keys.K, state);
 
   for (const l of LEGACY) fs.rmSync(path.join(ROOT, l), { recursive: true, force: true });
 }
@@ -783,7 +785,15 @@ async function main() {
 function buildKeep(vid, st, store) {
   if (['ok', 'partial', 'bn'].includes(st.status)) { store.use(`sub/${vid}/bn`); if (st.status !== 'bn') store.use(`sub/${vid}/orig`); }
 }
-function saveState(K, state) { fs.writeFileSync(STATE_FILE, seal(K, Buffer.from(JSON.stringify(state)))); }
+// Only write when something really changed: every write looks different (fresh encryption),
+// so writing unchanged data would make a new commit and a website rebuild on every run.
+let lastSavedState = null;
+function saveState(K, state) {
+  const json = JSON.stringify(state);
+  if (json === lastSavedState) return;
+  fs.writeFileSync(STATE_FILE, seal(K, Buffer.from(json)));
+  lastSavedState = json;
+}
 
 export { main, parseName, parseSeries, episodeNumber, episodeRange, parseNatok, parsePasswords, setupKeys, seal, unseal, kekFor };
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
