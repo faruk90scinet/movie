@@ -275,18 +275,34 @@ async function tmdbMovie(title, year) {
   }, pickImages(d.images, d.backdrop_path, d.poster_path));
 }
 
-/** Several series can share a name: for season 2+ take the one that really has that season (and year) */
-async function pickSeries(results, year, season) {
-  if (season < 2 || results.length < 2) return results[0];
-  let fallback = null;
-  for (const x of results.slice(0, 5)) {
-    const d = await tmdb('tv/' + x.id);
-    const s = (d.seasons || []).find(q => q.season_number === season);
+/** How alike two names are: 1 = the same, 0 = nothing in common */
+function alike(a, b) {
+  const n = x => String(x || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+  a = n(a); b = n(b);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const pairs = x => Array.from({ length: Math.max(0, x.length - 1) }, (_, i) => x.slice(i, i + 2));
+  const A = pairs(a), B = pairs(b), total = A.length + B.length;
+  let same = 0;
+  for (const q of A) { const i = B.indexOf(q); if (i >= 0) { same++; B.splice(i, 1); } }
+  return total ? 2 * same / total : 0;
+}
+
+/** Season 2+: only a series with (nearly) the same name, best the one that really has that season and year.
+    No good match → null: a picture from the video is better than the poster of another series. */
+async function pickSeries(results, title, year, season) {
+  if (season < 2) return results[0];
+  const near = results.map(x => ({ x, q: Math.max(alike(x.name, title), alike(x.original_name, title)) }))
+    .filter(c => c.q >= 0.75).sort((a, b) => b.q - a.q).slice(0, 5);
+  if (near.length < 2) return near[0] && near[0].x;
+  let withSeason = null;
+  for (const { x } of near) {
+    const s = ((await tmdb('tv/' + x.id)).seasons || []).find(q => q.season_number === season);
     if (!s) continue;
     if (!year || (s.air_date || '').slice(0, 4) === String(year)) return x;
-    fallback = fallback || x;
+    withSeason = withSeason || x;
   }
-  return fallback || results[0];
+  return withSeason || near[0].x;
 }
 
 async function tmdbSeries(title, year, season) {
@@ -294,7 +310,7 @@ async function tmdbSeries(title, year, season) {
   const firstYear = season > 1 ? null : year;
   let r = await tmdb('search/tv', { query: title, first_air_date_year: firstYear || '' });
   if (!r.results.length && firstYear) r = await tmdb('search/tv', { query: title });
-  const hit = await pickSeries(r.results, year, season);
+  const hit = await pickSeries(r.results, title, year, season);
   if (!hit) return null;
   const d = await tmdb('tv/' + hit.id, { append_to_response: 'images', include_image_language: 'en,null' });
   let eps = {}, sy = '', so = '';
@@ -753,7 +769,7 @@ async function main() {
     const eps = grp.files, folder = grp.folder;
     const ps = grp.ps, sid = sha('series:' + key).slice(0, 12);
     log(`Series #${sn}: ${eps.length} episodes`);
-    const meta = await lookup(state, 's2', ps.title + '|' + (ps.year || '') + '|' + ps.season, () => tmdbSeries(ps.title, ps.year, ps.season));
+    const meta = await lookup(state, 's3', ps.title + '|' + (ps.year || '') + '|' + ps.season, () => tmdbSeries(ps.title, ps.year, ps.season));
     const cover = folder && [...byPath.entries()].find(([p]) => p.startsWith(folder.toLowerCase() + '/') && /\/(cover|poster|folder)\.(jpe?g|png|webp)$/.test(p));
     const s = { id: sid, t: ps.title, y: ps.year ? String(ps.year) : '', season: ps.season, eps: [] };
     if (ps.explicit) s.sx = 1;
@@ -834,7 +850,7 @@ function saveState(K, state) {
   lastSavedState = json;
 }
 
-export { main, parseName, parseSeries, episodeNumber, episodeRange, parseNatok, parsePasswords, setupKeys, seal, unseal, kekFor };
+export { main, parseName, parseSeries, episodeNumber, episodeRange, parseNatok, parsePasswords, pickSeries, alike, setupKeys, seal, unseal, kekFor };
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().catch(e => { console.error('SYNC FAILED: ' + e.message); process.exit(1); });
 }
