@@ -76,7 +76,9 @@ async function login() {
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.access_token) throw new Error('Dropbox login failed: ' + (j.error_description || j.error || r.status));
   TOKEN = j.access_token;
+  CAN_WRITE = !j.scope || /files\.content\.write/.test(j.scope);
 }
+let CAN_WRITE = true, warnedWrite = false;
 
 async function api(endpoint, body) {
   for (let attempt = 1; ; attempt++) {
@@ -504,7 +506,12 @@ async function uploadLarge(localPath, dropboxPath) {
 async function convertForPhones(vid, f, state) {
   if (!MATROSKA.test(f.name)) return null;
   const c = state.conv[vid];
-  if (c && c.from === f.content_hash && (c.status === 'unsupported' || (c.status === 'error' && c.tries >= 3))) return null;
+  if (!CAN_WRITE) {
+    if (!warnedWrite) { warnedWrite = true; console.error('iPhone copies SKIPPED: the Dropbox app has no "files.content.write" permission. Tick it in the Dropbox app console, make a new refresh token and update DROPBOX_REFRESH_TOKEN.'); }
+    return null;
+  }
+  // gave up after 3 failures, but try again a day later (e.g. after a permission fix)
+  if (c && c.from === f.content_hash && (c.status === 'unsupported' || (c.status === 'error' && c.tries >= 3 && Date.now() - (c.at || 0) < 86400000))) return null;
   if (Date.now() - RUN_START > CONVERT_BUDGET) { log('   iPhone copy: next run'); return null; }
   const out = path.join(os.tmpdir(), 'fmz-out-' + vid + '.mp4');
   try {
@@ -541,7 +548,9 @@ async function convertForPhones(vid, f, state) {
     return Object.assign({ '.tag': 'file' }, md);
   } catch (e) {
     console.error('   iPhone copy error: ' + e.message.split('\n')[0]);
-    state.conv[vid] = { from: f.content_hash, status: 'error', tries: (c && c.from === f.content_hash ? c.tries || 0 : 0) + 1 };
+    if (/\((400|401|403|409)\)/.test(e.message) && /upload/.test(e.message)) console.error('   → usually a missing Dropbox "files.content.write" permission or an old refresh token');
+    const prevTries = c && c.from === f.content_hash && Date.now() - (c.at || 0) < 86400000 ? c.tries || 0 : 0;
+    state.conv[vid] = { from: f.content_hash, status: 'error', tries: prevTries + 1, at: Date.now() };
     return null;
   } finally {
     fs.rmSync(out, { force: true });
