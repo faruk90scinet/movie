@@ -40,7 +40,7 @@
     if (!id) return null;
     return cat.movies.find(m => m.id === id) || cat.series.reduce((f, s) => f || s.eps.find(e => e.id === id), null);
   }
-  const titleOf = it => it.series ? `${it.series.t} · ${FMZ.epLabel(it)}` : it.t;
+  const titleOf = it => it.series ? `${FMZ.seriesName(it.series)} · ${FMZ.epLabel(it)}` : it.t;
 
   /** Loads a movie or episode into the player (also used for "next episode" without reloading the page) */
   function loadItem(it, fromStart) {
@@ -48,7 +48,7 @@
     item = it; itemId = it.id;
     history.replaceState(null, '', FMZ.watchUrl(it.id));
     document.title = titleOf(it) + " · Faruk's Movie Zone";
-    $('#kicker').textContent = it.series ? it.series.t : (it.y || '');
+    $('#kicker').textContent = it.series ? FMZ.seriesName(it.series) : (it.y || '');
     $('#title').textContent = it.series ? `${FMZ.epLabel(it)}${it.t ? ' · ' + it.t : ''}` : it.t;
     if (it.series) FMZ.setSeriesLast(it.series.id, it.id);
     document.body.dataset.back = it.series ? FMZ.seriesUrl(it.series.id) : 'index.html';

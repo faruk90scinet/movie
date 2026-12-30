@@ -240,6 +240,10 @@
     if (p.fid) return `<img class="${cls || ''}" data-fid="${p.fid}" alt="">`;
     return `<div class="${cls || ''} noart" style="--h:${FMZ.hue(it.t || it.id)}"></div>`;
   };
+  /** "Season 3", or nothing when the series has no season in its name */
+  FMZ.season = s => s && (s.sx || s.season > 1) ? 'Season ' + s.season : '';
+  FMZ.seriesName = s => s.t + (FMZ.season(s) ? ' · ' + FMZ.season(s) : '');
+
   /** Title shown on top of a picture: the official logo if there is one, otherwise big letters */
   FMZ.titleArt = function (it, cls) {
     if (it.lg) return `<img class="${cls || 'logo'}" src="${FMZ.esc(FMZ.tmdbImg(it.lg, 'w500'))}" alt="${FMZ.esc(it.t)}" loading="lazy">`;
