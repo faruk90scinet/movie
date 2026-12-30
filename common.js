@@ -77,6 +77,12 @@
     if (!k.ok || !c.ok) throw new Error('list ' + (k.ok ? c.status : k.status));
     return { keys: await k.json(), cat: await c.arrayBuffer() };
   }
+  const hex = buf => Array.from(new Uint8Array(buf), x => x.toString(16).padStart(2, '0')).join('');
+  function digest(bytes, label) {
+    const l = new TextEncoder().encode(label), u = new Uint8Array(bytes.length + l.length);
+    u.set(bytes); u.set(l, bytes.length);
+    return subtle.digest('SHA-256', u);
+  }
   async function tryKek(rawKek, keys) {
     const kek = await subtle.importKey('raw', rawKek, 'AES-GCM', false, ['decrypt']);
     for (const e of keys.entries) {
@@ -84,7 +90,13 @@
       try {
         const pt = await subtle.decrypt({ name: 'AES-GCM', iv: blob.subarray(0, 12) }, kek, blob.subarray(12));
         const o = JSON.parse(new TextDecoder().decode(pt));
-        return { key: await subtle.importKey('raw', b64(o.k), 'AES-GCM', false, ['decrypt']), name: o.n };
+        const K = b64(o.k), kekBytes = new Uint8Array(rawKek);
+        return {
+          key: await subtle.importKey('raw', K, 'AES-GCM', false, ['decrypt']), name: o.n,
+          gate: hex(await digest(K, 'fmz-progress-gate')),                       // proves "has access" to the Worker
+          pid: hex(await digest(kekBytes, 'fmz-progress-id')),                   // this person's own place
+          pkey: await subtle.importKey('raw', await digest(kekBytes, 'fmz-progress-key'), 'AES-GCM', false, ['encrypt', 'decrypt'])
+        };
       } catch (err) { }
     }
     return null;
@@ -163,7 +175,8 @@
     if (!catalogPromise) catalogPromise = (async () => {
       const ok = await FMZ.unlock();
       KEY = ok.key; FMZ.userName = ok.name;
-      return openCatalog(source);
+      const [cat] = await Promise.all([openCatalog(source), startSync(ok)]);
+      return cat;
     })();
     return catalogPromise;
   };
@@ -182,7 +195,7 @@
           const ok = saved && await tryKek(b64(saved), j.keys);
           if (!ok) { location.reload(); return; }          // access was changed: ask for the password again
           const before = catText;
-          KEY = ok.key;
+          KEY = ok.key; me = ok;
           const cat = await openCatalog({ cat: b64(j.cat) });
           liveV = j.v;
           catalogPromise = Promise.resolve(cat);
@@ -193,6 +206,93 @@
     setInterval(look, 10000);
     document.addEventListener('visibilitychange', look);
   };
+
+  /* ---- "Continue watching" follows the person, not the device ----
+     Positions are encrypted with a key made from the person's own password, then kept by the Worker. */
+  let me = null, rev = 0, dirty = false, busySync = false, lastPush = 0, pushTimer = 0, onRemote = null;
+  let skew = 0; try { skew = +localStorage.getItem('fmz-skew') || 0; } catch (e) { }
+  const now = () => Date.now() + skew;                    // the Worker's clock: a TV's own clock can be wrong
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+
+  async function askWorker(data) {
+    const c = window.AbortController ? new AbortController() : null, t = c && setTimeout(() => c.abort(), 8000);
+    try {
+      const r = await fetch(LIVE + '/progress', { method: 'POST', body: JSON.stringify({ g: me.gate, id: me.pid, base: rev, data }), signal: c ? c.signal : undefined, keepalive: true });
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json();
+      skew = j.now - Date.now();
+      if (Math.abs(skew) < 3000) skew = 0;
+      LSset('fmz-skew', skew);
+      return j;
+    } finally { clearTimeout(t); }
+  }
+  /** Joins what another device saved with what is here: the newest entry wins. Returns true if something here changed. */
+  function merge(d) {
+    const p = LSget('fmz-progress', {}), w = LSget('fmz-watched', {}), s = LSget('fmz-series', {});
+    const before = JSON.stringify([p, w, s]);
+    for (const k in d.p || {}) if (!p[k] || d.p[k].at > p[k].at) p[k] = d.p[k];
+    for (const k in d.w || {}) if (!w[k] || d.w[k] > w[k]) w[k] = d.w[k];
+    for (const k in d.s || {}) if (!s[k] || d.s[k].at > s[k].at) s[k] = d.s[k];
+    for (const k in p) if (w[k] && w[k] >= p[k].at) delete p[k];      // finished later on another device
+    const after = JSON.stringify([p, w, s]);
+    if (after === before) return false;
+    LSset('fmz-progress', p); LSset('fmz-watched', w); LSset('fmz-series', s);
+    return true;
+  }
+  async function readRemote(j) {
+    rev = j.rev;
+    if (!j.data) return false;
+    const u = b64(j.data);
+    const pt = await subtle.decrypt({ name: 'AES-GCM', iv: u.subarray(0, 12) }, me.pkey, u.subarray(12));
+    return merge(JSON.parse(new TextDecoder().decode(pt)));
+  }
+  async function pull() {
+    if (!me || busySync) return;
+    busySync = true;
+    try { const j = await askWorker(null); if (j.rev !== rev && await readRemote(j) && onRemote) onRemote(); }
+    catch (e) { } finally { busySync = false; }
+    if (dirty) push();
+  }
+  async function push() {
+    if (!me || busySync) return;
+    clearTimeout(pushTimer); pushTimer = 0;
+    busySync = true; dirty = false; lastPush = Date.now();
+    let changed = false;
+    try {
+      for (let i = 0; i < 4; i++) {
+        const old = now() - 400 * 86400000, keep = (o, at) => { for (const k in o) if (at(o[k]) < old) delete o[k]; return o; };
+        const text = JSON.stringify({ p: keep(LSget('fmz-progress', {}), x => x.at), w: keep(LSget('fmz-watched', {}), x => x), s: keep(LSget('fmz-series', {}), x => x.at) });
+        const iv = window.crypto.getRandomValues(new Uint8Array(12));
+        const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, me.pkey, new TextEncoder().encode(text)));
+        let bin = ''; iv.forEach(x => { bin += String.fromCharCode(x); }); ct.forEach(x => { bin += String.fromCharCode(x); });
+        const j = await askWorker(btoa(bin));
+        if (!j.conflict) { rev = j.rev; break; }
+        changed = await readRemote(j) || changed;          // another device saved first: join both and try again
+      }
+    } catch (e) { dirty = true; if (!pushTimer) pushTimer = setTimeout(push, 15000); }
+    finally { busySync = false; }
+    if (changed && onRemote) onRemote();
+  }
+  /** Something changed here: send it now (pause) or at most every 10 seconds (while playing) */
+  function changedHere(soon) {
+    dirty = true;
+    if (soon || Date.now() - lastPush > 10000) push();
+    else if (!pushTimer) pushTimer = setTimeout(push, 10000 - (Date.now() - lastPush));
+  }
+  FMZ.saveNow = () => { if (dirty) changedHere(true); };
+  FMZ.onRemoteProgress = f => { onRemote = f; };
+  async function startSync(ok) {
+    me = ok;
+    // Another person on this device starts with their own list
+    const owner = LSget('fmz-owner', null);
+    if (owner && owner !== ok.name) ['fmz-progress', 'fmz-watched', 'fmz-series'].forEach(k => LSset(k, {}));
+    LSset('fmz-owner', ok.name);
+    const had = Object.keys(LSget('fmz-progress', {})).length + Object.keys(LSget('fmz-watched', {})).length;
+    await Promise.race([pull(), wait(3000)]);              // never keep the site waiting for this
+    if (had && !rev) changedHere(true);                    // first time: what this device already remembers
+    setInterval(() => { if (!document.hidden) pull(); }, 20000);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) FMZ.saveNow(); else pull(); });
+  }
 
   const fileCache = {};
   const getFile = url => fetch(url).then(r => { if (!r.ok) throw new Error('file ' + r.status); return r.arrayBuffer(); });
@@ -282,12 +382,13 @@
     const all = LSget('fmz-progress', {});
     if (d && t > d - Math.min(90, d * 0.05)) {            // finished
       delete all[id];
-      const w = LSget('fmz-watched', {}); w[id] = Date.now(); LSset('fmz-watched', w);
+      const w = LSget('fmz-watched', {}); w[id] = now(); LSset('fmz-watched', w);
     } else if (!d || t < 15) delete all[id];
-    else all[id] = { t: Math.round(t), d: Math.round(d), at: Date.now() };
+    else all[id] = { t: Math.round(t), d: Math.round(d), at: now() };
     LSset('fmz-progress', all);
+    changedHere(false);
   };
-  FMZ.setSeriesLast = (sid, epId) => { const a = LSget('fmz-series', {}); a[sid] = { ep: epId, at: Date.now() }; LSset('fmz-series', a); };
+  FMZ.setSeriesLast = (sid, epId) => { const a = LSget('fmz-series', {}); a[sid] = { ep: epId, at: now() }; LSset('fmz-series', a); changedHere(false); };
   FMZ.getSeriesLast = sid => LSget('fmz-series', {})[sid] || null;
 
   /** The episode to play next for a series: the one in progress, else the next unwatched one */
@@ -331,9 +432,15 @@
   FMZ.renderNav = function (cat, active) {
     const nav = document.getElementById('nav');
     if (!nav) return;
-    const items = [['home', 'index.html', 'Home'], ['movies', 'index.html#movies', 'Movies'], ['series', 'index.html#series', 'Web Series']];
+    const ICON = {
+      home: '<path d="M4 11l8-7 8 7v9h-5.5v-6h-5v6H4z"/>',
+      movies: '<path d="M3.5 10h17v10h-17zM3.5 10l-.6-3.3 16.4-3 .6 3.2zM8 5.8l2 3.4M13 4.9l2 3.4"/>',
+      series: '<path d="M3.5 7.5h17v12h-17zM8 3.5l4 4 4-4"/>',
+      jolsa: '<path d="M4 4.5h16v8a8 8 0 0 1-16 0zM8.5 9.5h.1M15.4 9.5h.1M8.5 14c2 2 5 2 7 0"/>'
+    };
+    const items = [['home', 'index.html', 'Home'], ['movies', 'index.html#movies', 'Movies'], ['series', 'index.html#series', 'Web series']];
     if (cat && cat.jolsa) items.push(['jolsa', 'index.html#jolsa', 'জলসার নাটক']);
-    nav.innerHTML = items.map(([k, href, label]) => `<a href="${href}" data-k="${k}"${k === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('');
+    nav.innerHTML = items.map(([k, href, label]) => `<a href="${href}" data-k="${k}"${k === active ? ' class="active" aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg><span>${label}</span></a>`).join('');
   };
 
   /* ---- TV remote / keyboard arrow navigation ---- */

@@ -18,7 +18,7 @@
 
   let item = null, itemId = '', srcUrl = '', hideTimer = 0, lastSave = 0, toastTimer = 0, osdTimer = 0, cat = null, bound = false;
   const sub = { sources: [], opts: [], cur: null, track: null, cueObjs: [], texts: [], pending: null, tr: null, offset: 0, scale: LS.get('fmz-sub-scale', 1) };
-  let resumeFrom = null;
+  let resumeFrom = null, lastPos = 0;
   const nx = { ep: null, shown: false, cancelled: false, timer: 0, left: 0 };
   B.eps = $('#bEps');
 
@@ -60,7 +60,7 @@
     hideNext(); nx.cancelled = false;
     nx.ep = it.series ? it.series.eps[it.series.eps.findIndex(e => e.id === it.id) + 1] || null : null;
     $('#errorBox').hidden = true;
-    resumeFrom = fromStart ? 0 : null;
+    resumeFrom = fromStart ? 0 : null; lastPos = 0;
     sub.offset = LS.get('fmz-sub-offset:' + itemId, 0);
     if (sub.tr) { sub.tr.stop(); sub.tr = null; }
     sub.sources = []; sub.opts = []; sub.cur = null; buildCues(); setTrStatus(null);
@@ -185,6 +185,8 @@
   function bindEvents() {
     video.addEventListener('play', onPlayState);
     video.addEventListener('pause', onPlayState);
+    video.addEventListener('pause', () => { saveProgress(); FMZ.saveNow(); });
+    FMZ.onRemoteProgress(fromOtherDevice);
     video.addEventListener('ended', onPlayState);
     video.addEventListener('timeupdate', onTime);
     video.addEventListener('durationchange', onTime);
@@ -309,14 +311,26 @@
   }
   function saveProgress() {
     lastSave = Date.now();
-    if (isFinite(video.duration) && video.currentTime > 0) FMZ.setProgress(itemId, video.currentTime, video.duration);
+    // Only when the position really moved: a TV left on pause must not overwrite what was watched on the phone
+    if (!isFinite(video.duration) || !(video.currentTime > 0) || Math.abs(video.currentTime - lastPos) < 1) return;
+    lastPos = video.currentTime;
+    FMZ.setProgress(itemId, video.currentTime, video.duration);
+  }
+  /** Watched further on another device while this one was paused: go there */
+  function fromOtherDevice() {
+    const p = item && video.paused && isFinite(video.duration) && FMZ.getProgress(itemId);
+    if (p && Math.abs(p.t - video.currentTime) > 5 && p.t < video.duration - 60) {
+      lastPos = p.t; video.currentTime = p.t;
+      toast('Continuing from your other device: ' + FMZ.fmtTime(p.t));
+    }
+    if (item) renderSide(item);
   }
   function onMeta() {
     onTime(); onVolume();
     setupAudioTracks();
     const p = resumeFrom === 0 ? null : FMZ.getProgress(itemId);
     if (p && p.t > 15 && p.t < video.duration - 60) {
-      video.currentTime = p.t;
+      lastPos = p.t; video.currentTime = p.t;
       toast('Resumed from ' + FMZ.fmtTime(p.t), 'Start over', () => { video.currentTime = 0; });
     }
   }
