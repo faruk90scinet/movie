@@ -2,7 +2,7 @@
 //
 // Dropbox folder layout:
 //   Game (2024).mkv          → a movie            (a same-name .srt / .jpg next to it is used if present)
-//   Panchayat/1.mkv, 2.mkv…  → a web series        (folder name = series name; "Name S2" = season 2)
+//   Panchayat/1.mkv, 2.mkv…  → a web series        (folder name = series name; "Name - Season 2 (2026)", "Name S02" = season 2)
 //   MKV files get an MP4 copy (plays on iPhone); the MKV is then removed (set KEEP_MKV=1 to keep it)
 //   Heart.Beat.61-68.mkv     → one video holding episodes 61–68 of "Heart Beat" (works loose or in a folder)
 //   Jolsar Natok.txt         → the জলসার নাটক page
@@ -170,13 +170,16 @@ function parseName(name) {
   return { title: s || name, year };
 }
 
-/** Series folder "Panchayat S2" / "Panchayat Season 2" → { title, season } */
-function parseSeries(folder) {
-  let season = 1;
-  const m = folder.match(/\s*[-_.]?\s*(?:S|Season\s*)(\d{1,2})\s*$/i);
-  if (m) { season = +m[1]; folder = folder.slice(0, m.index); }
-  const p = parseName(folder + '.x');
-  return { title: p.title, year: p.year, season };
+// "Season 2", "S02", "S2E5", "2nd Season", "সিজন ২": anywhere in the name, also in brackets or before a year
+const SEASON = /(?:^|[\s._\-–(\[])(?:(?:season|সিজন)[\s._\-]*0*(\d{1,2}|[০-৯]{1,2})|S0*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)[\s._\-]+season)(?=$|[\s._\-–)\],]|EP?[\s._\-]*\d)/i;
+/** Series name → { title, year, season, explicit } */
+function parseSeries(name) {
+  const m = name.match(SEASON);
+  if (!m) return { ...parseName(name + '.x'), season: 1, explicit: false };
+  const season = +(m[1] || m[2] || m[3]).replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d)) || 1;
+  const after = name.slice(m.index + m[0].length);
+  const p = parseName((name.slice(0, m.index).trim() || after) + '.x');
+  return { title: p.title, year: p.year || parseName('x ' + after + '.x').year, season, explicit: true };
 }
 
 const clean = name => name.replace(/\.[^.]+$/, '').replace(/\b(2160p|1080p|720p|480p|x26[45]|h\.?26[45]|10bit|ddp?5\.?1|5\.1|(?:19|20)\d{2})\b/gi, ' ');
@@ -272,20 +275,37 @@ async function tmdbMovie(title, year) {
   }, pickImages(d.images, d.backdrop_path, d.poster_path));
 }
 
+/** Several series can share a name: for season 2+ take the one that really has that season (and year) */
+async function pickSeries(results, year, season) {
+  if (season < 2 || results.length < 2) return results[0];
+  let fallback = null;
+  for (const x of results.slice(0, 5)) {
+    const d = await tmdb('tv/' + x.id);
+    const s = (d.seasons || []).find(q => q.season_number === season);
+    if (!s) continue;
+    if (!year || (s.air_date || '').slice(0, 4) === String(year)) return x;
+    fallback = fallback || x;
+  }
+  return fallback || results[0];
+}
+
 async function tmdbSeries(title, year, season) {
-  let r = await tmdb('search/tv', { query: title, first_air_date_year: year || '' });
-  if (!r.results.length && year) r = await tmdb('search/tv', { query: title });
-  const hit = r.results[0];
+  // For season 2 and later the year in the name is that season's year, not the year the series began
+  const firstYear = season > 1 ? null : year;
+  let r = await tmdb('search/tv', { query: title, first_air_date_year: firstYear || '' });
+  if (!r.results.length && firstYear) r = await tmdb('search/tv', { query: title });
+  const hit = await pickSeries(r.results, year, season);
   if (!hit) return null;
   const d = await tmdb('tv/' + hit.id, { append_to_response: 'images', include_image_language: 'en,null' });
-  let eps = {};
+  let eps = {}, sy = '', so = '';
   try {
     const s = await tmdb(`tv/${hit.id}/season/${season}`);
+    sy = (s.air_date || '').slice(0, 4); so = s.overview || '';
     for (const e of s.episodes || []) eps[e.episode_number] = { t: e.name || '', o: e.overview || '', st: e.still_path || null, rt: e.runtime || null };
   } catch { }
   return Object.assign({
-    tmdb: d.id, t: d.name, y: (d.first_air_date || '').slice(0, 4),
-    g: (d.genres || []).map(g => g.name).slice(0, 3), o: d.overview || '', eps
+    tmdb: d.id, t: d.name, y: (season > 1 && (sy || year ? String(sy || year) : '')) || (d.first_air_date || '').slice(0, 4),
+    g: (d.genres || []).map(g => g.name).slice(0, 3), o: (season > 1 && so) || d.overview || '', eps
   }, pickImages(d.images, d.backdrop_path, d.poster_path));
 }
 
@@ -660,17 +680,26 @@ async function main() {
     const plain = f.name.toLowerCase().replace(/[^a-z]/g, '');
     if (parts.length === 1 && /\.txt$/i.test(f.name) && plain.includes('jolsa') && plain.includes('natok')) { natokFile = f; continue; }
     if (!VIDEO.test(f.name)) continue;
-    let name, folder = null;
-    if (parts.length > 1) { folder = parts[0]; name = folder; }
+    let ps, folder = null;
+    const inFile = f.name.match(/(?:^|[\s._\-(\[])S(\d{1,2})[\s._\-]*E(?:P)?[\s._\-]*\d/i);
+    if (parts.length > 1) {
+      folder = parts[0]; ps = parseSeries(folder);
+      if (!ps.explicit) {                                  // "Name/Season 2/1.mkv" or "Name/Name.S02E01.mkv"
+        const sub = parts.length > 2 ? parseSeries(parts[1]) : null;
+        if (sub && sub.explicit) ps = { ...ps, season: sub.season, year: sub.season > 1 ? sub.year : ps.year, explicit: true };
+        else if (inFile) ps = { ...ps, season: +inFile[1] || 1, explicit: true };
+      }
+    } else if (inFile) ps = parseSeries(f.name.replace(/\.[^.]+$/, ''));   // loose "Name.S02E05.mkv"
     else {
       const rg = episodeRange(f.name);                     // loose "Heart.Beat.61-68.mkv" → series "Heart Beat"
       if (!rg || !rg.before.trim()) { movies.push(f); continue; }
-      name = rg.before;
+      ps = parseSeries(rg.before);
     }
-    const ps = parseSeries(name), key = ps.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + '|' + ps.season;
-    if (!seriesMap.has(key)) seriesMap.set(key, { name, folder, files: [] });
+    const key = ps.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + '|' + ps.season;
+    if (!seriesMap.has(key)) seriesMap.set(key, { ps, folder, files: [] });
     const g = seriesMap.get(key);
-    if (folder && !g.folder) { g.folder = folder; g.name = folder; }
+    if (folder && !g.folder) g.folder = folder;
+    if (!g.ps.year && ps.year) g.ps.year = ps.year;
     g.files.push(f);
   }
   const vidOf = f => sha(rel(f).replace(/\.[^./]+$/, '').toLowerCase()).slice(0, 12);
@@ -722,11 +751,12 @@ async function main() {
   for (const [key, grp] of [...seriesMap].sort((a, b) => a[0].localeCompare(b[0]))) {
     sn++;
     const eps = grp.files, folder = grp.folder;
-    const ps = parseSeries(grp.name), sid = sha('series:' + key).slice(0, 12);
+    const ps = grp.ps, sid = sha('series:' + key).slice(0, 12);
     log(`Series #${sn}: ${eps.length} episodes`);
-    const meta = await lookup(state, 's', ps.title + '|' + (ps.year || '') + '|' + ps.season, () => tmdbSeries(ps.title, ps.year, ps.season));
+    const meta = await lookup(state, 's2', ps.title + '|' + (ps.year || '') + '|' + ps.season, () => tmdbSeries(ps.title, ps.year, ps.season));
     const cover = folder && [...byPath.entries()].find(([p]) => p.startsWith(folder.toLowerCase() + '/') && /\/(cover|poster|folder)\.(jpe?g|png|webp)$/.test(p));
     const s = { id: sid, t: ps.title, y: ps.year ? String(ps.year) : '', season: ps.season, eps: [] };
+    if (ps.explicit) s.sx = 1;
     if (meta) Object.assign(s, { t: meta.t || s.t, y: meta.y || s.y, g: meta.g, o: meta.o, bd: meta.bd, bdt: meta.bdt, lg: meta.lg, ps: meta.ps });
 
     const list = eps.map(f => { const rg = episodeRange(f.name); return { f, n: rg ? rg.n : episodeNumber(f.name), n2: rg ? rg.n2 : null }; })
