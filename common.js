@@ -58,10 +58,24 @@
   const subtle = window.crypto && window.crypto.subtle;
   let KEY = null, catalogPromise = null;
 
-  async function fetchKeys() {
-    const r = await fetch('data/keys.json', { cache: 'no-cache' });
-    if (!r.ok) throw new Error('keys ' + r.status);
-    return r.json();
+  /* The newest list comes from the FMZ Live Worker (seconds after a Dropbox change).
+     If that cannot be reached, the copy on GitHub is used. */
+  const LIVE = 'https://fmz-live.faruk90scinet.workers.dev';
+  const RAW = 'https://raw.githubusercontent.com/faruk90scinet/movie/main/';
+  let source = null, liveV = 0;
+  function timed(url, ms) {
+    const c = window.AbortController ? new AbortController() : null, t = c && setTimeout(() => c.abort(), ms);
+    return fetch(url, { cache: 'no-store', signal: c ? c.signal : undefined })
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).finally(() => clearTimeout(t));
+  }
+  async function loadSource() {
+    try {
+      const j = await timed(LIVE + '/live', 4000);
+      if (j.keys && j.cat) { liveV = j.v; return { keys: j.keys, cat: b64(j.cat) }; }
+    } catch (e) { }
+    const [k, c] = await Promise.all([fetch('data/keys.json', { cache: 'no-cache' }), fetch('data/c.bin', { cache: 'no-cache' })]);
+    if (!k.ok || !c.ok) throw new Error('list ' + (k.ok ? c.status : k.status));
+    return { keys: await k.json(), cat: await c.arrayBuffer() };
   }
   async function tryKek(rawKek, keys) {
     const kek = await subtle.importKey('raw', rawKek, 'AES-GCM', false, ['decrypt']);
@@ -123,7 +137,8 @@
 
   FMZ.unlock = async function () {
     if (!subtle) throw new Error('This browser is too old or the page is not on https.');
-    const keys = await fetchKeys();
+    source = source || await loadSource();
+    const keys = source.keys;
     let saved = null;
     try { saved = localStorage.getItem('fmz-kek'); } catch (e) { }
     if (saved) {
@@ -135,29 +150,70 @@
     return askPassword(keys);
   };
 
+  let catText = '';
+  async function openCatalog(src) {
+    catText = new TextDecoder().decode(await decrypt(src.cat));
+    const cat = JSON.parse(catText);
+    cat.movies = cat.movies || []; cat.series = cat.series || [];
+    cat.series.forEach(s => s.eps.forEach(e => { e.series = s; }));
+    return cat;
+  }
   /** The decrypted movie list: {movies:[…], series:[…], jolsa:{…}} */
   FMZ.loadCatalog = function () {
     if (!catalogPromise) catalogPromise = (async () => {
       const ok = await FMZ.unlock();
       KEY = ok.key; FMZ.userName = ok.name;
-      const r = await fetch('data/c.bin', { cache: 'no-cache' });
-      if (!r.ok) throw new Error('list ' + r.status);
-      const cat = JSON.parse(new TextDecoder().decode(await decrypt(await r.arrayBuffer())));
-      cat.movies = cat.movies || []; cat.series = cat.series || [];
-      cat.series.forEach(s => s.eps.forEach(e => { e.series = s; }));
-      return cat;
+      return openCatalog(source);
     })();
     return catalogPromise;
   };
 
+  /** Keeps an open page fresh: calls onChange(newList) when the list really changed */
+  FMZ.watchChanges = function (onChange) {
+    let busy = false;
+    async function look() {
+      if (busy || document.hidden) return;
+      busy = true;
+      try {
+        const { v } = await timed(LIVE + '/v', 6000);
+        if (v && v !== liveV) {
+          const j = await timed(LIVE + '/live', 8000);
+          const saved = localStorage.getItem('fmz-kek');
+          const ok = saved && await tryKek(b64(saved), j.keys);
+          if (!ok) { location.reload(); return; }          // access was changed: ask for the password again
+          const before = catText;
+          KEY = ok.key;
+          const cat = await openCatalog({ cat: b64(j.cat) });
+          liveV = j.v;
+          catalogPromise = Promise.resolve(cat);
+          if (catText !== before) onChange(cat);
+        }
+      } catch (e) { } finally { busy = false; }
+    }
+    setInterval(look, 10000);
+    document.addEventListener('visibilitychange', look);
+  };
+
   const fileCache = {};
+  const getFile = url => fetch(url).then(r => { if (!r.ok) throw new Error('file ' + r.status); return r.arrayBuffer(); });
   FMZ.fileBytes = function (fid) {
-    if (!fileCache[fid]) fileCache[fid] = fetch('data/f/' + fid + '.bin').then(r => { if (!r.ok) throw new Error('file ' + r.status); return r.arrayBuffer(); }).then(decrypt);
+    // A brand-new file can be on GitHub a minute before the website has it
+    if (!fileCache[fid]) {
+      const p = 'data/f/' + fid + '.bin';
+      fileCache[fid] = getFile(p).catch(() => getFile(RAW + p)).then(decrypt);
+      fileCache[fid].catch(() => { delete fileCache[fid]; });
+    }
     return fileCache[fid];
   };
   FMZ.fileText = async fid => new TextDecoder().decode(await FMZ.fileBytes(fid));
   const urlCache = {};
-  FMZ.fileURL = fid => urlCache[fid] || (urlCache[fid] = FMZ.fileBytes(fid).then(b => URL.createObjectURL(new Blob([b], { type: 'image/jpeg' }))));
+  FMZ.fileURL = function (fid) {
+    if (!urlCache[fid]) {
+      urlCache[fid] = FMZ.fileBytes(fid).then(b => URL.createObjectURL(new Blob([b], { type: 'image/jpeg' })));
+      urlCache[fid].catch(() => { delete urlCache[fid]; });
+    }
+    return urlCache[fid];
+  };
 
   /** Fills every <img data-fid> / [data-bgfid] inside an element with its decrypted picture */
   FMZ.fillImages = function (scope) {

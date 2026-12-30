@@ -17,6 +17,7 @@
     window.addEventListener('hashchange', route);
     document.addEventListener('keydown', onBack);
     route();
+    FMZ.watchChanges(refresh);
     if (FMZ.welcome) toast('Welcome, ' + FMZ.welcome + '!');
   }
 
@@ -33,6 +34,16 @@
     document.body.dataset.route = active;
     FMZ.fillImages(app);
     focusFirst();
+  }
+
+  /** The list changed in Dropbox: update the open page without disturbing what is playing */
+  function refresh(next) {
+    cat = next;
+    if (document.body.dataset.route === 'jolsa' && cat.jolsa && updateLinks) { updateLinks(); FMZ.renderNav(cat, 'jolsa'); return; }
+    const y = window.scrollY, f = document.activeElement, href = f && f.getAttribute && f.getAttribute('href');
+    route();
+    window.scrollTo(0, y);
+    if (href) { const el = [...document.querySelectorAll('a[href]')].find(a => a.getAttribute('href') === href); if (el) el.focus({ preventScroll: true }); }
   }
 
   function onBack(e) {
@@ -183,33 +194,46 @@
   }
 
   /* ---------------- জলসার নাটক ---------------- */
+  let updateLinks = null;
   function jolsaPage() {
-    const j = cat.jolsa, links = j.links || [];
     const LSkey = 'fmz-ep:jolsa';
+    let links = [], url = null;
     let saved = 0; try { saved = +localStorage.getItem(LSkey) || 0; } catch (e) { }
     app.innerHTML = `<section class="page jolsa">
-      <h1 class="page-title bn">${E(j.title)}</h1>
-      <div class="links" id="links">${links.map((l, i) =>
-        `<button class="link-btn" type="button" data-i="${i}"><span class="play">${FMZ.PLAY_SVG}</span><span>${E(l.title || 'Video ' + (i + 1))}</span></button>`).join('')}</div>
+      <h1 class="page-title bn" id="natokTitle"></h1>
+      <div class="links" id="links"></div>
       <h2 class="frame-now bn" id="frameNow"></h2>
       <div class="frame-box" id="frameBox">
         <div class="player frame-player" id="framePlayer"><iframe id="frame" title="Video" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="no-referrer"></iframe></div>
         <div class="frame-tools"><button class="btn" type="button" id="frameFS">Full screen</button>
           <a class="btn" id="frameOpen" href="#" target="_blank" rel="noopener noreferrer">Open in new tab</a></div>
       </div></section>`;
-    if (!links.length) { $('#frameBox').hidden = true; return; }
     const frame = $('#frame'), fp = $('#framePlayer'), box = $('#links');
+    const mark = () => box.querySelectorAll('.link-btn').forEach((b, k) => b.classList.toggle('active', links[k].url === url));
     function play(i) {
       const l = links[i]; if (!l) return;
-      if (frame.src !== l.url) frame.src = l.url;
+      if (url !== l.url) { url = l.url; frame.src = url; }
       $('#frameOpen').href = l.url;
       $('#frameNow').textContent = l.title || '';
-      box.querySelectorAll('.link-btn').forEach((b, k) => b.classList.toggle('active', k === i));
+      mark();
       try { localStorage.setItem(LSkey, i); } catch (e) { }
     }
-    box.addEventListener('click', e => { const b = e.target.closest('.link-btn'); if (b) play(+b.dataset.i); });
+    /** Draws the buttons again; a video that is still in the list keeps playing */
+    updateLinks = function () {
+      const at = document.activeElement && box.contains(document.activeElement) ? +document.activeElement.dataset.i : -1;
+      links = cat.jolsa.links || [];
+      $('#natokTitle').textContent = cat.jolsa.title;
+      box.innerHTML = links.map((l, i) =>
+        `<button class="link-btn" type="button" data-i="${i}"><span class="play">${FMZ.PLAY_SVG}</span><span>${E(l.title || 'Video ' + (i + 1))}</span></button>`).join('');
+      $('#frameBox').hidden = !links.length;
+      if (!links.length) { url = null; frame.removeAttribute('src'); $('#frameNow').textContent = ''; return; }
+      const now = links.findIndex(l => l.url === url);
+      play(now >= 0 ? now : saved < links.length ? saved : 0);
+      if (at >= 0) { const b = box.children[Math.min(at, links.length - 1)]; if (b) b.focus({ preventScroll: true }); }
+    };
+    box.addEventListener('click', e => { const b = e.target.closest('.link-btn'); if (b) { saved = +b.dataset.i; play(saved); } });
     $('#frameFS').onclick = () => { if (fp.requestFullscreen) fp.requestFullscreen().catch(() => { }); else if (fp.webkitRequestFullscreen) fp.webkitRequestFullscreen(); };
-    play(saved < links.length ? saved : 0);
+    updateLinks();
     const act = box.querySelector('.link-btn.active'); if (act) act.setAttribute('data-autofocus', '');
   }
 
