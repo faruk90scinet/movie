@@ -27,7 +27,8 @@ if (cmd === 'run') {
   } catch (e) { console.log('Fast update not reachable: using the GitHub secrets'); }
   process.exit(spawnSync('node', ['sync/sync.mjs', ...args], { stdio: 'inherit', env }).status ?? 1);
 } else if (cmd === 'publish') {
-  const body = JSON.stringify({ keys: JSON.parse(fs.readFileSync('data/keys.json', 'utf8')), cat: fs.readFileSync('data/c.bin').toString('base64') });
+  const gate = fs.existsSync('data/gate.txt') ? fs.readFileSync('data/gate.txt', 'utf8') : undefined;
+  const body = JSON.stringify({ gate, keys: JSON.parse(fs.readFileSync('data/keys.json', 'utf8')), cat: fs.readFileSync('data/c.bin').toString('base64') });
   for (let i = 1; ; i++) {
     try {
       const r = await call('/ci/publish', body);
