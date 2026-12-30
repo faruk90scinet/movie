@@ -1,0 +1,23 @@
+name: Apply one-time fix
+on:
+  push:
+    branches: [main]
+    paths: ['sync/fix.patch']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          git apply sync/fix.patch
+          test "$(git hash-object sync/sync.mjs)" = e9e443650ca3208f0f0205368d6b7f10544400fe
+          node --check sync/sync.mjs
+          git rm -q -f sync/fix.patch
+          git config user.name "FMZ Sync"
+          git config user.email "fmz-sync@users.noreply.github.com"
+          git add sync/sync.mjs
+          git commit -q -m "Sync: retry failed iPhone copies after a day"
+          git pull -q --rebase
+          git push -q
