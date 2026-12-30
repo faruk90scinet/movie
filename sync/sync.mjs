@@ -831,6 +831,9 @@ async function main() {
     state.catHash = catHash;
     log('Movie list updated');
   } else log('Movie list unchanged');
+  // Lets the FMZ Live Worker recognise people with access (for "continue watching" on every device)
+  const gate = sha(sha(Buffer.concat([keys.K, Buffer.from('fmz-progress-gate')]))), GATE_FILE = path.join(DATA, 'gate.txt');
+  if (!fs.existsSync(GATE_FILE) || fs.readFileSync(GATE_FILE, 'utf8') !== gate) fs.writeFileSync(GATE_FILE, gate);
   if (keys.keysChanged || keys.rotate || !fs.existsSync(STATE_FILE)) lastSavedState = null;   // force a write
   saveState(keys.K, state);
 
