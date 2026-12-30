@@ -8,6 +8,8 @@ on:
 permissions:
   contents: write
   pages: write
+  actions: write
+  id-token: write
 
 concurrency:
   group: dropbox-sync
@@ -27,6 +29,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: main
 
       - uses: actions/setup-node@v5
         with:
@@ -42,15 +46,20 @@ jobs:
           git commit -m "$1"
           git pull --rebase -X ours || true
           git push
+          touch /tmp/changed
           gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" >/dev/null 2>&1 || true
           SH
 
       - name: 1) Show new movies on the site right away
         run: |
-          node sync/sync.mjs --quick
+          node sync/live.mjs run --quick
           bash /tmp/publish.sh "Update"
 
       - name: 2) Thumbnails and Bengali subtitles
         run: |
-          node sync/sync.mjs
+          node sync/live.mjs run
           bash /tmp/publish.sh "Update"
+
+      - name: 3) Send the finished list to the site
+        if: always()
+        run: if [ -f /tmp/changed ]; then gh workflow run fast.yml --ref main; fi
