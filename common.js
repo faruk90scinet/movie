@@ -344,6 +344,15 @@
   FMZ.season = s => s && (s.sx || s.season > 1) ? 'Season ' + s.season : '';
   FMZ.seriesName = s => s.t + (FMZ.season(s) ? ' · ' + FMZ.season(s) : '');
 
+  /** The light of the picture falls on the whole page */
+  FMZ.glow = function (it) {
+    if (FMZ.isTV) return;
+    let g = document.getElementById('glow');
+    if (!g) { g = document.createElement('div'); g.id = 'glow'; g.setAttribute('aria-hidden', 'true'); document.body.prepend(g); }
+    const p = it ? FMZ.picture(it) : {}, set = u => { g.style.backgroundImage = u ? `url("${u}")` : 'none'; };
+    if (p.src) set(p.src.replace('/w780/', '/w300/')); else if (p.fid) FMZ.fileURL(p.fid).then(set).catch(() => { }); else set('');
+  };
+
   /** Title shown on top of a picture: the official logo if there is one, otherwise big letters */
   FMZ.titleArt = function (it, cls) {
     if (it.lg) return `<img class="${cls || 'logo'}" src="${FMZ.esc(FMZ.tmdbImg(it.lg, 'w500'))}" alt="${FMZ.esc(it.t)}" loading="lazy">`;

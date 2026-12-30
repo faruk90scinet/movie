@@ -53,7 +53,7 @@
     if (it.series) FMZ.setSeriesLast(it.series.id, it.id);
     document.body.dataset.back = it.series ? FMZ.seriesUrl(it.series.id) : 'index.html';
     FMZ.renderNav(cat, it.series ? 'series' : 'movies');
-    renderSide(it);
+    renderSide(it); FMZ.glow(it);
     B.eps.hidden = !it.series;
 
     // reset
