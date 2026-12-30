@@ -6,17 +6,30 @@
   const E = FMZ.esc;
   let cat = null;
 
+  const curtain = document.getElementById('curtain');
+  let seen = false; try { seen = !!sessionStorage.getItem('fmz-open'); } catch (e) { }
+  if (seen && curtain) curtain.remove();
+  /** The curtain opens once per visit, when the list is ready */
+  function openCurtain() {
+    if (!curtain || !curtain.isConnected) return;
+    try { sessionStorage.setItem('fmz-open', '1'); } catch (e) { }
+    curtain.classList.add('open');
+    setTimeout(() => curtain.remove(), 1500);
+  }
+
   init();
 
   async function init() {
     try { cat = await FMZ.loadCatalog(); }
     catch (e) {
+      if (curtain) curtain.remove();
       app.innerHTML = `<div class="empty"><h2>Could not open the movie list</h2><p>${E(e.message)}</p><p>Check the internet connection and refresh the page.</p></div>`;
       return;
     }
     window.addEventListener('hashchange', route);
     document.addEventListener('keydown', onBack);
     route();
+    openCurtain();
     FMZ.watchChanges(refresh);
     FMZ.onRemoteProgress(() => { if (document.body.dataset.route !== 'jolsa') refresh(cat); });
     if (FMZ.welcome) toast('Welcome, ' + FMZ.welcome + '!');
@@ -26,6 +39,8 @@
     const h = decodeURIComponent(location.hash.slice(1));
     let active = 'home';
     window.scrollTo(0, 0);
+    clearInterval(turn);
+    FMZ.glow(null);
     if (h === 'movies') { active = 'movies'; gridPage('Movies', cat.movies.map(m => tile(m))); }
     else if (h === 'series') { active = 'series'; gridPage('Web series', cat.series.map(s => tile(s))); }
     else if (h.startsWith('s/')) { active = 'series'; seriesPage(cat.series.find(s => s.id === h.slice(2))); }
@@ -115,7 +130,8 @@
     if (!all.length && !cat.jolsa) { app.innerHTML = '<div class="empty"><h2>No movies yet</h2><p>Add a movie to the Dropbox folder and it will appear here.</p></div>'; return; }
     const cont = FMZ.continueList(cat);
     const heroItem = all.slice().sort((a, b) => (b.add || 0) - (a.add || 0))[0];
-    let h = heroItem ? hero(heroItem) : '';
+    const newest = all.slice().sort((a, b) => (b.add || 0) - (a.add || 0)).slice(0, 6);
+    let h = heroItem ? hero(heroItem, newest) : '';
     h += row('Continue watching', cont.map(c => c.kind === 'series' ? tile(c.it, { ep: c.ep, p: c.p, upNext: c.upNext, continue: true }) : tile(c.it, { continue: true })));
     h += row('Movies', sortNew(cat.movies).map(m => tile(m)));
     h += row('Web series', sortNew(cat.series).map(s => tile(s)));
@@ -124,7 +140,8 @@
       <div class="tile-title"><span class="tile-logo-text bn">${E(cat.jolsa.title)}</span></div></div>
       <div class="tile-sub">${cat.jolsa.links.length} videos</div></a></div></section>`;
     app.innerHTML = h;
-    if (FMZ.isTV) stage();
+    FMZ.glow(heroItem);
+    if (FMZ.isTV) stage(); else startTurning();
   }
 
   /** TV: the big picture on top always shows the title the remote is on */
@@ -138,20 +155,13 @@
       clearTimeout(timer);
       if (!t || document.body.dataset.route !== 'home') return;
       timer = setTimeout(() => {
-        const old = app.querySelector('.hero'), it = cat.movies.concat(cat.series).find(x => x.id === t.dataset.id);
-        if (!old || !it || old.dataset.id === it.id || document.activeElement !== t) return;
-        const box = document.createElement('div');
-        box.innerHTML = hero(it);
-        const next = box.firstElementChild;
-        next.dataset.id = it.id;
-        old.replaceWith(next);
-        FMZ.fillImages(app);
+        if (document.activeElement === t) showHero(titleById(t.dataset.id));
       }, 180);
     });
   }
   const sortNew = list => list.slice().sort((a, b) => (b.add || 0) - (a.add || 0));
 
-  function hero(it) {
+  function hero(it, picks) {
     const isSeries = !!it.eps;
     let play, playLabel, second = '', p = null;
     if (isSeries) {
@@ -168,7 +178,7 @@
     }
     const kicker = (FMZ.isNew(it) || (isSeries && it.eps.some(FMZ.isNew)) ? 'New ' : '') + (isSeries ? 'web series' : 'movie');
     const kick = kicker[0].toUpperCase() + kicker.slice(1);
-    return `<section class="hero">
+    return `<section class="hero" data-id="${it.id}">
       <div class="hero-bg">${FMZ.imgTag(it, true, 'hero-pic')}</div>
       <div class="hero-in">
         <div class="kicker">${kick}</div>
@@ -178,8 +188,46 @@
         <div class="hero-btns"><a class="btn primary big" href="${play}" data-autofocus>${FMZ.PLAY_SVG}<span>${playLabel}</span></a>${second}</div>
         ${p ? `<div class="hero-prog"><span class="bar"><i style="width:${Math.min(100, p.t / p.d * 100)}%"></i></span><small>${FMZ.fmtLeft(p)}</small></div>` : ''}
       </div>
+      ${picks && picks.length > 1 ? `<div class="picks" aria-label="New on the site">${picks.map(x =>
+        `<button type="button" class="pick${x.id === it.id ? ' on' : ''}" data-pick="${x.id}" aria-label="${E(x.t)}">${FMZ.imgTag(x, false, 'pick-pic')}<i></i></button>`).join('')}</div>` : ''}
     </section>`;
   }
+
+  const titleById = id => cat.movies.concat(cat.series).find(x => x.id === id);
+  /** Shows another title in the big picture: the new picture fades in over the old one */
+  function showHero(it) {
+    const h = app.querySelector('.hero');
+    if (!h || !it || h.dataset.id === it.id) return;
+    const box = document.createElement('div');
+    box.innerHTML = hero(it);
+    const bg = box.querySelector('.hero-bg'), text = box.querySelector('.hero-in');
+    h.dataset.id = it.id;
+    const olds = [...h.querySelectorAll('.hero-bg')];
+    bg.classList.add('fade');
+    olds[olds.length - 1].after(bg);
+    setTimeout(() => olds.forEach(o => o.remove()), 900);
+    text.classList.add('fade');
+    h.querySelector('.hero-in').replaceWith(text);
+    h.querySelectorAll('.pick').forEach(b => b.classList.toggle('on', b.dataset.pick === it.id));
+    FMZ.fillImages(h);
+    FMZ.glow(it);
+  }
+  /** Phone and PC: the big picture walks through the newest titles; it waits while you read, hover or scroll */
+  let turn = 0;
+  function startTurning() {
+    clearInterval(turn);
+    if (FMZ.isTV || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+    turn = setInterval(() => {
+      const h = app.querySelector('.hero'), picks = h ? [...h.querySelectorAll('.pick')] : [];
+      if (picks.length < 2 || document.hidden || document.documentElement.classList.contains('locked') || window.scrollY > h.offsetHeight * .5 || h.matches(':hover') && !matchMedia('(hover:none)').matches || h.contains(document.activeElement)) return;
+      const i = picks.findIndex(b => b.classList.contains('on'));
+      showHero(titleById(picks[(i + 1) % picks.length].dataset.pick));
+    }, 8000);
+  }
+  app.addEventListener('click', e => {
+    const b = e.target.closest('[data-pick]');
+    if (b) { showHero(titleById(b.dataset.pick)); startTurning(); }
+  });
 
   /* ---------------- Movies / Web Series ---------------- */
   function gridPage(title, tiles) {
@@ -190,6 +238,7 @@
   /* ---------------- One web series ---------------- */
   function seriesPage(s) {
     if (!s) { app.innerHTML = '<p class="empty">This series is not available any more.</p>'; return; }
+    FMZ.glow(s);
     document.title = FMZ.seriesName(s) + " · Faruk's Movie Zone";
     const t = FMZ.seriesTarget(s);
     const p = t.resume ? FMZ.getProgress(t.ep.id) : null;
