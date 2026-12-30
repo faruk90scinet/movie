@@ -66,6 +66,7 @@
   function metaLine(it) {
     const bits = [];
     if (it.y) bits.push(`<span>${E(it.y)}</span>`);
+    if (it.eps && FMZ.season(it)) bits.push(`<span>${FMZ.season(it)}</span>`);
     if (it.eps) { const c = FMZ.epCount(it); bits.push(`<span>${c} episode${c > 1 ? 's' : ''}</span>`); }
     else if (it.rt) bits.push(`<span>${FMZ.fmtRuntime(it.rt)}</span>`);
     if (it.g && it.g.length) bits.push(`<span>${E(it.g.join(' · '))}</span>`);
@@ -79,7 +80,7 @@
     if (isSeries) {
       const t = opt.ep ? { ep: opt.ep } : null;
       href = opt.ep ? FMZ.watchUrl(opt.ep.id) : FMZ.seriesUrl(it.id);
-      if (opt.ep) { p = opt.p; sub = FMZ.epLabel(opt.ep) + (p ? ' · ' + FMZ.fmtLeft(p) : opt.upNext ? ' · Up next' : ''); }
+      if (opt.ep) { p = opt.p; sub = (FMZ.season(it) ? FMZ.season(it) + ' · ' : '') + FMZ.epLabel(opt.ep) + (p ? ' · ' + FMZ.fmtLeft(p) : opt.upNext ? ' · Up next' : ''); }
       else { const c = FMZ.epCount(it); sub = `${c} episode${c > 1 ? 's' : ''}`; }
       const newest = Math.max(...it.eps.map(e => e.add || 0));
       if (Date.now() - newest < 7 * 864e5) badge = it.eps.some(e => Date.now() - e.add > 7 * 864e5) ? 'NEW EPISODES' : 'NEW';
@@ -94,7 +95,7 @@
     return `<a class="tile" href="${href}">
       <div class="tile-img">${FMZ.imgTag(it, false, 'tile-pic')}<span class="tile-shade"></span>
         ${badge ? `<span class="badge">${badge}</span>` : ''}
-        ${opt.ep ? `<span class="ep-tag">${FMZ.epShort(opt.ep)}</span>` : ''}
+        ${opt.ep ? `<span class="ep-tag">${FMZ.epShort(opt.ep)}</span>` : isSeries && FMZ.season(it) ? `<span class="ep-tag">${FMZ.season(it)}</span>` : ''}
         <div class="tile-title">${FMZ.titleArt(it, 'tile-logo')}</div>
         ${pct ? `<span class="bar"><i style="width:${pct}%"></i></span>` : ''}
       </div>
@@ -163,7 +164,7 @@
   /* ---------------- One web series ---------------- */
   function seriesPage(s) {
     if (!s) { app.innerHTML = '<p class="empty">This series is not available any more.</p>'; return; }
-    document.title = s.t + " · Faruk's Movie Zone";
+    document.title = FMZ.seriesName(s) + " · Faruk's Movie Zone";
     const t = FMZ.seriesTarget(s);
     const p = t.resume ? FMZ.getProgress(t.ep.id) : null;
     const label = (t.resume ? 'Resume' : 'Play') + ' ' + FMZ.epLabel(t.ep);
