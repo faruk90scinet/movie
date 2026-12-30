@@ -18,6 +18,7 @@
     document.addEventListener('keydown', onBack);
     route();
     FMZ.watchChanges(refresh);
+    FMZ.onRemoteProgress(() => { if (document.body.dataset.route !== 'jolsa') refresh(cat); });
     if (FMZ.welcome) toast('Welcome, ' + FMZ.welcome + '!');
   }
 
@@ -26,7 +27,7 @@
     let active = 'home';
     window.scrollTo(0, 0);
     if (h === 'movies') { active = 'movies'; gridPage('Movies', cat.movies.map(m => tile(m))); }
-    else if (h === 'series') { active = 'series'; gridPage('Web Series', cat.series.map(s => tile(s))); }
+    else if (h === 'series') { active = 'series'; gridPage('Web series', cat.series.map(s => tile(s))); }
     else if (h.startsWith('s/')) { active = 'series'; seriesPage(cat.series.find(s => s.id === h.slice(2))); }
     else if (h === 'jolsa' && cat.jolsa) { active = 'jolsa'; jolsaPage(); }
     else home();
@@ -83,16 +84,16 @@
       if (opt.ep) { p = opt.p; sub = (FMZ.season(it) ? FMZ.season(it) + ' · ' : '') + FMZ.epLabel(opt.ep) + (p ? ' · ' + FMZ.fmtLeft(p) : opt.upNext ? ' · Up next' : ''); }
       else { const c = FMZ.epCount(it); sub = `${c} episode${c > 1 ? 's' : ''}`; }
       const newest = Math.max(...it.eps.map(e => e.add || 0));
-      if (Date.now() - newest < 7 * 864e5) badge = it.eps.some(e => Date.now() - e.add > 7 * 864e5) ? 'NEW EPISODES' : 'NEW';
+      if (Date.now() - newest < 7 * 864e5) badge = it.eps.some(e => Date.now() - e.add > 7 * 864e5) ? 'New episodes' : 'New';
       if (t && opt.ep) badge = '';
     } else {
       href = FMZ.watchUrl(it.id);
       p = FMZ.getProgress(it.id);
       sub = p ? FMZ.fmtLeft(p) : [it.y, FMZ.fmtRuntime(it.rt)].filter(Boolean).join(' · ');
-      if (!opt.continue && FMZ.isNew(it)) badge = 'NEW';
+      if (!opt.continue && FMZ.isNew(it)) badge = 'New';
     }
     const pct = p && p.d ? Math.min(100, p.t / p.d * 100) : 0;
-    return `<a class="tile" href="${href}">
+    return `<a class="tile" href="${href}" data-id="${it.id}">
       <div class="tile-img">${FMZ.imgTag(it, false, 'tile-pic')}<span class="tile-shade"></span>
         ${badge ? `<span class="badge">${badge}</span>` : ''}
         ${opt.ep ? `<span class="ep-tag">${FMZ.epShort(opt.ep)}</span>` : isSeries && FMZ.season(it) ? `<span class="ep-tag">${FMZ.season(it)}</span>` : ''}
@@ -117,12 +118,36 @@
     let h = heroItem ? hero(heroItem) : '';
     h += row('Continue watching', cont.map(c => c.kind === 'series' ? tile(c.it, { ep: c.ep, p: c.p, upNext: c.upNext, continue: true }) : tile(c.it, { continue: true })));
     h += row('Movies', sortNew(cat.movies).map(m => tile(m)));
-    h += row('Web Series', sortNew(cat.series).map(s => tile(s)));
+    h += row('Web series', sortNew(cat.series).map(s => tile(s)));
     if (cat.jolsa) h += `<section class="row"><h2 class="row-title">জলসার নাটক</h2><div class="tiles">
       <a class="tile" href="#jolsa"><div class="tile-img"><div class="tile-pic noart jolsa-art"></div><span class="tile-shade"></span>
       <div class="tile-title"><span class="tile-logo-text bn">${E(cat.jolsa.title)}</span></div></div>
       <div class="tile-sub">${cat.jolsa.links.length} videos</div></a></div></section>`;
     app.innerHTML = h;
+    if (FMZ.isTV) stage();
+  }
+
+  /** TV: the big picture on top always shows the title the remote is on */
+  let staged = false;
+  function stage() {
+    if (staged) return;
+    staged = true;
+    let timer = 0;
+    app.addEventListener('focusin', e => {
+      const t = e.target.closest && e.target.closest('.row .tile[data-id]');
+      clearTimeout(timer);
+      if (!t || document.body.dataset.route !== 'home') return;
+      timer = setTimeout(() => {
+        const old = app.querySelector('.hero'), it = cat.movies.concat(cat.series).find(x => x.id === t.dataset.id);
+        if (!old || !it || old.dataset.id === it.id || document.activeElement !== t) return;
+        const box = document.createElement('div');
+        box.innerHTML = hero(it);
+        const next = box.firstElementChild;
+        next.dataset.id = it.id;
+        old.replaceWith(next);
+        FMZ.fillImages(app);
+      }, 180);
+    });
   }
   const sortNew = list => list.slice().sort((a, b) => (b.add || 0) - (a.add || 0));
 
@@ -141,11 +166,12 @@
       playLabel = p ? 'Resume' : 'Play';
       if (p) second = `<a class="btn ghost" href="${play}&t=0">↺&nbsp; Start over</a>`;
     }
-    const kicker = (FMZ.isNew(it) || (isSeries && it.eps.some(FMZ.isNew)) ? '● New this week · ' : '') + (isSeries ? 'Web Series' : 'Movie');
+    const kicker = (FMZ.isNew(it) || (isSeries && it.eps.some(FMZ.isNew)) ? 'New ' : '') + (isSeries ? 'web series' : 'movie');
+    const kick = kicker[0].toUpperCase() + kicker.slice(1);
     return `<section class="hero">
       <div class="hero-bg">${FMZ.imgTag(it, true, 'hero-pic')}</div>
       <div class="hero-in">
-        <div class="kicker">${kicker}</div>
+        <div class="kicker">${kick}</div>
         <h1 class="hero-title">${FMZ.titleArt(it, 'hero-logo')}</h1>
         ${metaLine(it)}
         ${it.o ? `<p class="hero-text">${E(it.o)}</p>` : ''}
@@ -182,7 +208,7 @@
     app.innerHTML = `<section class="hero series-hero">
         <div class="hero-bg">${FMZ.imgTag(s, true, 'hero-pic')}</div>
         <div class="hero-in">
-          <div class="kicker">Web Series</div>
+          <div class="kicker">Web series</div>
           <h1 class="hero-title">${FMZ.titleArt(s, 'hero-logo')}</h1>
           ${metaLine(s)}
           ${s.o ? `<p class="hero-text">${E(s.o)}</p>` : ''}
